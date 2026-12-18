@@ -1,0 +1,88 @@
+name: Publish stable Free Claude Code
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: free-claude-code-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Identify latest stable upstream release
+        id: upstream
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api repos/Alishahryar1/free-claude-code/releases/latest)
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(gh api "repos/Alishahryar1/free-claude-code/commits/$tag" --jq .sha)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          python_version=$(curl --fail --silent --show-error --location "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/$commit/pyproject.toml" | sed -nE 's/^requires-python = "==([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p')
+          [[ "$python_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "python_version=$python_version" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Authenticate to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Check whether this release needs building
+        id: check
+        shell: bash
+        env:
+          IMAGE: ${{ steps.upstream.outputs.image }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif docker manifest inspect "$IMAGE:$TAG" > /tmp/fcc-version.json 2>/tmp/fcc-registry-error; then
+            if docker manifest inspect "$IMAGE:latest" > /tmp/fcc-latest.json 2>/tmp/fcc-registry-error && cmp -s /tmp/fcc-version.json /tmp/fcc-latest.json; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "build=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -Eqi 'manifest unknown|no such manifest|not found' /tmp/fcc-registry-error; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            cat /tmp/fcc-registry-error >&2
+            exit 1
+          fi
+      - name: Build exact upstream tag
+        if: steps.check.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+          COMMIT: ${{ steps.upstream.outputs.commit }}
+          PYTHON_VERSION: ${{ steps.upstream.outputs.python_version }}
+          IMAGE: ${{ steps.upstream.outputs.image }}
+        run: |
+          docker build --pull --build-arg "UPSTREAM_TAG=$TAG" --build-arg "UPSTREAM_COMMIT=$COMMIT" --build-arg "PYTHON_VERSION=$PYTHON_VERSION" -t "$IMAGE:$TAG" .
+      - name: Smoke test before publication
+        if: steps.check.outputs.build == 'true'
+        env:
+          IMAGE: ${{ steps.upstream.outputs.image }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: bash smoke-test.sh "$IMAGE:$TAG"
+      - name: Publish tested image
+        if: steps.check.outputs.build == 'true'
+        env:
+          IMAGE: ${{ steps.upstream.outputs.image }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$TAG"
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+
