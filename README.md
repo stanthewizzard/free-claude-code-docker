@@ -9,4 +9,4 @@ Every six hours, GitHub Actions looks up the current stable upstream release. A 
 Image: ghcr.io/stanthewizzard/free-claude-code-docker:latest
 Version tags follow the upstream release tag (for example v6.19.84).
 
-FCC binds to localhost by default for use with a trusted local relay. Persist /home/fcc. Set PROXY_AUTH_ENABLED=true and ANTHROPIC_AUTH_TOKEN through your secrets manager.
+FCC binds to localhost by default for use with a trusted local relay. Persist /home/fcc. Enable proxy authentication and set the token in FCC Admin or in the managed /home/fcc/.fcc/.env configuration using your secrets manager. FCC v6.19.84 ignores the process environment ANTHROPIC_AUTH_TOKEN when selecting the effective proxy token. Keep the Admin UI accessible only through a trusted authenticated relay.
